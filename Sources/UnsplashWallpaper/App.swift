@@ -5,8 +5,10 @@ struct UnsplashWallpaperApp: App {
     @ObservedObject private var manager = WallpaperManager.shared
 
     var body: some Scene {
-        MenuBarExtra("Unsplash Wallpaper", systemImage: "photo.on.rectangle") {
+        MenuBarExtra {
             MenuContent(manager: manager, power: manager.power, prefs: manager.prefs)
+        } label: {
+            Image(nsImage: MenuBarIcon.image)
         }
     }
 }
