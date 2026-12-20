@@ -1,0 +1,38 @@
+import SwiftUI
+
+@main
+struct UnsplashWallpaperApp: App {
+    @ObservedObject private var manager = WallpaperManager.shared
+
+    var body: some Scene {
+        MenuBarExtra("Unsplash Wallpaper", systemImage: "photo.on.rectangle") {
+            MenuContent(manager: manager, power: manager.power, prefs: manager.prefs)
+        }
+    }
+}
+
+struct MenuContent: View {
+    @ObservedObject var manager: WallpaperManager
+    @ObservedObject var power: PowerMonitor
+    @ObservedObject var prefs: Preferences
+
+    var body: some View {
+        if let photo = manager.currentPhoto {
+            Button("Photo by \(photo.user.name) on Unsplash") {
+                let utm = "?utm_source=unsplash_wallpaper_mac&utm_medium=referral"
+                if let url = URL(string: photo.links.html + utm) { NSWorkspace.shared.open(url) }
+            }
+        }
+        Text(manager.statusText)
+        Divider()
+        Button(manager.isLoading ? "Loading…" : "Next Wallpaper") { manager.refreshNow() }
+            .keyboardShortcut("n")
+            .disabled(manager.isLoading || prefs.accessKey.isEmpty)
+        Text(power.onBattery
+             ? "On battery · \(prefs.batteryInterval.label)"
+             : "On power adapter · \(prefs.acInterval.label)")
+        Divider()
+        Button("Settings…") { SettingsWindow.show() }.keyboardShortcut(",")
+        Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+}
