@@ -95,8 +95,10 @@ final class WallpaperManager: ObservableObject {
             .appendingPathComponent("UnsplashWallpaper", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        // A new file name each time: macOS caches the wallpaper by path.
-        let file = dir.appendingPathComponent("wallpaper-\(photo.id)-\(Int(Date().timeIntervalSince1970)).jpg")
+        // Alternate between two fixed names: the path must change for macOS to reload the
+        // wallpaper, and reusing two paths keeps System Settings' recent wallpapers to two entries.
+        let slot = defaults.string(forKey: "wallpaperSlot") == "a" ? "b" : "a"
+        let file = dir.appendingPathComponent("wallpaper-\(slot).jpg")
         try data.write(to: file, options: .atomic)
 
         for screen in NSScreen.screens {
@@ -112,6 +114,7 @@ final class WallpaperManager: ObservableObject {
             try? FileManager.default.removeItem(at: url)
         }
 
+        defaults.set(slot, forKey: "wallpaperSlot")
         currentPhoto = photo
         lastChange = Date()
         retryAfter = nil
