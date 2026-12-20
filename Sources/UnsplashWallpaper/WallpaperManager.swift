@@ -100,7 +100,7 @@ final class WallpaperManager: ObservableObject {
         try data.write(to: file, options: .atomic)
 
         for screen in NSScreen.screens {
-            try NSWorkspace.shared.setDesktopImage(file, for: screen, options: [
+            try NSWorkspace.shared.setDesktopImageURL(file, for: screen, options: [
                 .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
                 .allowClipping: true,
             ])
