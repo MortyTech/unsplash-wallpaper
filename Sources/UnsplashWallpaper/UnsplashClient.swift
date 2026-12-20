@@ -31,6 +31,14 @@ enum UnsplashError: LocalizedError {
 struct UnsplashClient {
     let accessKey: String
 
+    /// No disk or memory cache: nothing downloaded is kept by URLSession.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config)
+    }()
+
     func randomPhoto(query: String?) async throws -> UnsplashPhoto {
         var c = URLComponents(string: "https://api.unsplash.com/photos/random")!
         var items = [
@@ -58,7 +66,7 @@ struct UnsplashClient {
             URLQueryItem(name: "fit", value: "max"),
         ]
         guard let url = c.url else { throw UnsplashError.badURL }
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await Self.session.data(from: url)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else { throw UnsplashError.http(code) }
         return data
@@ -69,7 +77,7 @@ struct UnsplashClient {
         var request = URLRequest(url: url)
         request.setValue("Client-ID \(accessKey)", forHTTPHeaderField: "Authorization")
         request.setValue("v1", forHTTPHeaderField: "Accept-Version")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else { throw UnsplashError.http(code) }
         return data
