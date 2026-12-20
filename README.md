@@ -41,7 +41,7 @@ Universal binary (needs full Xcode): `ARCHS="arm64 x86_64" ./scripts/build.sh`
 
 ## Release
 
-Push a tag and GitHub Actions attaches the DMG to a release:
+Every push to `main` publishes a release (v1.0.<build number>) with the DMG. For a custom version, push a tag:
 
 ```bash
 git tag v1.0.0 && git push origin v1.0.0
