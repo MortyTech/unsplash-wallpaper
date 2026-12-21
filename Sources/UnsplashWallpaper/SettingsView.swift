@@ -69,6 +69,7 @@ struct SettingsView: View {
                     Button("Change Wallpaper Now") { manager.refreshNow() }
                         .disabled(manager.isLoading || prefs.accessKey.isEmpty)
                 }
+                LabeledContent("Version", value: appVersion)
             }
         }
         .formStyle(.grouped)

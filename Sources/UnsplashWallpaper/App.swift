@@ -36,5 +36,9 @@ struct MenuContent: View {
         Divider()
         Button("Settings…") { SettingsWindow.show() }.keyboardShortcut(",")
         Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        Divider()
+        Text("Version \(appVersion)")
     }
 }
+
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
