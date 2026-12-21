@@ -28,6 +28,11 @@ final class WallpaperManager: ObservableObject {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.tick() }
+        // macOS sets a wallpaper only on the Space each screen shows, so apply it to other
+        // Spaces when they become active.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.applyToActiveSpace() }
         power.$onBattery.dropFirst().removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.tick() }
@@ -100,12 +105,9 @@ final class WallpaperManager: ObservableObject {
         let file = dir.appendingPathComponent("wallpaper-\(photo.id)-\(Int(Date().timeIntervalSince1970)).jpg")
         try data.write(to: file, options: .atomic)
 
-        for screen in NSScreen.screens {
-            try NSWorkspace.shared.setDesktopImageURL(file, for: screen, options: [
-                .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
-                .allowClipping: true,
-            ])
-        }
+        try setWallpaper(file)
+        defaults.set(file.path, forKey: "currentFile")
+        Self.pruneRecents(keeping: file)
 
         // Remove downloaded wallpapers older than one day, never the current one.
         let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
@@ -124,6 +126,47 @@ final class WallpaperManager: ObservableObject {
         isLoading = false
         defaults.set(lastChange, forKey: "lastChange")
         defaults.set(try? JSONEncoder().encode(photo), forKey: "currentPhoto")
+    }
+
+    private func setWallpaper(_ file: URL, onlyIfDifferent: Bool = false) throws {
+        for screen in NSScreen.screens {
+            if onlyIfDifferent, NSWorkspace.shared.desktopImageURL(for: screen)?.standardizedFileURL == file.standardizedFileURL {
+                continue
+            }
+            try NSWorkspace.shared.setDesktopImageURL(file, for: screen, options: [
+                .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
+                .allowClipping: true,
+            ])
+        }
+    }
+
+    private func applyToActiveSpace() {
+        guard let path = defaults.string(forKey: "currentFile"),
+              FileManager.default.fileExists(atPath: path) else { return }
+        try? setWallpaper(URL(fileURLWithPath: path), onlyIfDifferent: true)
+    }
+
+    // Each new file adds an entry (and a cached copy) to the recents list in Wallpaper settings.
+    // Drop this app's older entries so the list does not grow.
+    private static func pruneRecents(keeping file: URL) {
+        let domain = (NSHomeDirectory() + "/Library/Containers/com.apple.wallpaper.extension.image"
+            + "/Data/Library/Preferences/com.apple.wallpaper.extension.image") as CFString
+        let key = "ChoiceRequests.ImageFiles" as CFString
+        guard let items = CFPreferencesCopyAppValue(key, domain) as? [Data] else { return }
+        var kept: [Data] = []
+        for item in items {
+            guard let entry = try? PropertyListSerialization.propertyList(from: item, format: nil) as? [String: Any],
+                  let original = (entry["originalURL"] as? [String: Any])?["relative"] as? String,
+                  original.contains("/UnsplashWallpaper/"),
+                  !original.hasSuffix(file.lastPathComponent)
+            else { kept.append(item); continue }
+            if let copy = (entry["copyURL"] as? [String: Any])?["relative"] as? String, let url = URL(string: copy) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        guard kept.count != items.count else { return }
+        CFPreferencesSetAppValue(key, kept as CFArray, domain)
+        CFPreferencesAppSynchronize(domain)
     }
 
     private static func targetWidth() -> Int {
