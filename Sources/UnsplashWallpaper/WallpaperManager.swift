@@ -128,11 +128,8 @@ final class WallpaperManager: ObservableObject {
         defaults.set(try? JSONEncoder().encode(photo), forKey: "currentPhoto")
     }
 
-    private func setWallpaper(_ file: URL, onlyIfDifferent: Bool = false) throws {
+    private func setWallpaper(_ file: URL) throws {
         for screen in NSScreen.screens {
-            if onlyIfDifferent, NSWorkspace.shared.desktopImageURL(for: screen)?.standardizedFileURL == file.standardizedFileURL {
-                continue
-            }
             try NSWorkspace.shared.setDesktopImageURL(file, for: screen, options: [
                 .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
                 .allowClipping: true,
@@ -143,7 +140,9 @@ final class WallpaperManager: ObservableObject {
     private func applyToActiveSpace() {
         guard let path = defaults.string(forKey: "currentFile"),
               FileManager.default.fileExists(atPath: path) else { return }
-        try? setWallpaper(URL(fileURLWithPath: path), onlyIfDifferent: true)
+        // desktopImageURL(for:) reports the newest image even on Spaces still showing an old one,
+        // so set it unconditionally; the same file does not add a recents entry.
+        try? setWallpaper(URL(fileURLWithPath: path))
     }
 
     // Each new file adds an entry (and a cached copy) to the recents list in Wallpaper settings.
