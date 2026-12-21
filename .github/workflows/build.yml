@@ -49,3 +49,13 @@ jobs:
           generate_release_notes: true
           make_latest: true
           files: build/*.dmg
+
+      # Keep only the newest release (and its tag).
+      - name: Delete older releases
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list -R "$GITHUB_REPOSITORY" -L 1000 --json tagName -q '.[].tagName' \
+            | grep -vx "v${VERSION}" \
+            | while read -r tag; do gh release delete "$tag" -R "$GITHUB_REPOSITORY" -y --cleanup-tag; done
