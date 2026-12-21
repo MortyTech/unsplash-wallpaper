@@ -45,6 +45,7 @@ final class Preferences: ObservableObject {
     @Published var acInterval: RefreshInterval { didSet { d.set(acInterval.rawValue, forKey: "acInterval") } }
     @Published var batteryInterval: RefreshInterval { didSet { d.set(batteryInterval.rawValue, forKey: "batteryInterval") } }
     @Published var pauseInLowPowerMode: Bool { didSet { d.set(pauseInLowPowerMode, forKey: "pauseInLowPowerMode") } }
+    @Published var showOnAllSpaces: Bool { didSet { d.set(showOnAllSpaces, forKey: "showOnAllSpaces") } }
 
     private init() {
         accessKey = d.string(forKey: "accessKey") ?? ""
@@ -53,6 +54,7 @@ final class Preferences: ObservableObject {
         acInterval = RefreshInterval(rawValue: d.object(forKey: "acInterval") as? Int ?? 60) ?? .h1
         batteryInterval = RefreshInterval(rawValue: d.object(forKey: "batteryInterval") as? Int ?? 360) ?? .h6
         pauseInLowPowerMode = d.object(forKey: "pauseInLowPowerMode") as? Bool ?? true
+        showOnAllSpaces = d.object(forKey: "showOnAllSpaces") as? Bool ?? true
     }
 
     /// All search queries to pick from: checked categories plus comma-separated custom keywords.

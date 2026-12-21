@@ -28,14 +28,16 @@ final class WallpaperManager: ObservableObject {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.tick() }
-        // macOS sets a wallpaper only on the Space each screen shows, so apply it to other
-        // Spaces when they become active.
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.applyToActiveSpace() }
         power.$onBattery.dropFirst().removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.tick() }
+            .store(in: &cancellables)
+
+        prefs.$showOnAllSpaces.dropFirst().removeDuplicates()
+            .sink { on in
+                Log.write("Show on All Spaces turned \(on ? "on" : "off")")
+                if on { Self.enableShowOnAllSpaces() }
+            }
             .store(in: &cancellables)
 
         // Relay nested objects' changes so the menu redraws.
@@ -106,8 +108,11 @@ final class WallpaperManager: ObservableObject {
         try data.write(to: file, options: .atomic)
 
         try setWallpaper(file)
-        defaults.set(file.path, forKey: "currentFile")
+        Log.write("Set wallpaper \(file.lastPathComponent) on \(NSScreen.screens.count) screen(s)")
         Self.pruneRecents(keeping: file)
+        // setDesktopImageURL covers only the Space each screen shows and turns off
+        // "Show on all Spaces"; turn it back on so every Space gets the photo.
+        if prefs.showOnAllSpaces { Self.enableShowOnAllSpaces() }
 
         // Remove downloaded wallpapers older than one day, never the current one.
         let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
@@ -137,12 +142,28 @@ final class WallpaperManager: ObservableObject {
         }
     }
 
-    private func applyToActiveSpace() {
-        guard let path = defaults.string(forKey: "currentFile"),
-              FileManager.default.fileExists(atPath: path) else { return }
-        // desktopImageURL(for:) reports the newest image even on Spaces still showing an old one,
-        // so set it unconditionally; the same file does not add a recents entry.
-        try? setWallpaper(URL(fileURLWithPath: path))
+    static let allSpacesShortcut = "Wallpaper On All Spaces"
+
+    /// Runs the user's shortcut that sets "Show wallpaper on all Spaces" to on: the only
+    /// supported way to flip that switch.
+    static func enableShowOnAllSpaces() {
+        DispatchQueue.global(qos: .utility).async {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+            task.arguments = ["run", allSpacesShortcut]
+            let err = Pipe()
+            task.standardError = err
+            task.standardOutput = FileHandle.nullDevice
+            do {
+                try task.run()
+                task.waitUntilExit()
+                let message = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                Log.write("Shortcut \"\(allSpacesShortcut)\" exit \(task.terminationStatus) \(message)")
+            } catch {
+                Log.write("Shortcut \"\(allSpacesShortcut)\" failed to start: \(error.localizedDescription)")
+            }
+        }
     }
 
     // Each new file adds an entry (and a cached copy) to the recents list in Wallpaper settings.

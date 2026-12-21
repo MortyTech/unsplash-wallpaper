@@ -63,6 +63,9 @@ struct SettingsView: View {
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { enabled in setLaunchAtLogin(enabled) }
                 if let loginError { Text(loginError).font(.caption).foregroundStyle(.red) }
+                Toggle("Show on All Spaces", isOn: $prefs.showOnAllSpaces)
+                Text("Runs the shortcut \"\(WallpaperManager.allSpacesShortcut)\" after each change. Create it in Shortcuts with the action \"Set Show wallpaper on all Spaces\" turned on.")
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Text(manager.statusText).font(.caption).foregroundStyle(.secondary)
                     Spacer()

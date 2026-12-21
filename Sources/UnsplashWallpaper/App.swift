@@ -33,6 +33,7 @@ struct MenuContent: View {
         Text(power.onBattery
              ? "On battery · \(prefs.batteryInterval.label)"
              : "On power adapter · \(prefs.acInterval.label)")
+        Toggle("Show on All Spaces", isOn: $prefs.showOnAllSpaces)
         Divider()
         Button("Settings…") { SettingsWindow.show() }.keyboardShortcut(",")
         Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
