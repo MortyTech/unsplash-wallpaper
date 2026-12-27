@@ -154,13 +154,31 @@ final class WallpaperManager: ObservableObject {
         let file = dir.appendingPathComponent("wallpaper-\(photo.id)-\(Int(Date().timeIntervalSince1970)).jpg")
         try data.write(to: file, options: .atomic)
 
-        try setWallpaper(file)
+        if prefs.showOnAllSpaces {
+            WallpaperTransition.shared.begin(file) { [weak self] token in
+                self?.finish(photo: photo, file: file, transition: token)
+            }
+        } else {
+            finish(photo: photo, file: file, transition: nil)
+        }
+    }
+
+    private func finish(photo: UnsplashPhoto, file: URL, transition: Int?) {
+        isLoading = false
+        do {
+            try setWallpaper(file)
+        } catch {
+            lastError = error.localizedDescription
+            retryAfter = Date().addingTimeInterval(5 * 60)
+            if let transition { WallpaperTransition.shared.end(transition) }
+            return
+        }
         Log.write("Set wallpaper \(file.lastPathComponent) on \(NSScreen.screens.count) screen(s)")
         Self.pruneRecents(keeping: file)
-        // setDesktopImageURL covers only the Space each screen shows and turns off
-        // "Show on all Spaces"; turn it back on so every Space gets the photo.
-        if prefs.showOnAllSpaces {
-            enableShowOnAllSpaces(file)  // cleans up when done, once no Space uses an older file
+        if let transition {
+            // setDesktopImageURL covers only the Space each screen shows and turns off
+            // "Show on all Spaces"; turn it back on so every Space gets the photo.
+            saveForAllSpaces(file, transition: transition)  // cleans up when done, once no Space uses an older file
         } else {
             ImageFiles.cleanUp(limit: prefs.filesToKeep, current: file)
         }
@@ -172,7 +190,6 @@ final class WallpaperManager: ObservableObject {
         currentPhoto = photo
         lastChange = Date()
         retryAfter = nil
-        isLoading = false
         defaults.set(lastChange, forKey: "lastChange")
         defaults.set(try? JSONEncoder().encode(photo), forKey: "currentPhoto")
     }
@@ -193,7 +210,14 @@ final class WallpaperManager: ObservableObject {
         return url
     }
 
+    /// Turns the switch on for the image already on screen.
     private func enableShowOnAllSpaces(_ file: URL) {
+        WallpaperTransition.shared.begin(file) { [weak self] token in
+            self?.saveForAllSpaces(file, transition: token)
+        }
+    }
+
+    private func saveForAllSpaces(_ file: URL, transition: Int) {
         AllSpacesStore.enable(imageName: file.lastPathComponent) { [weak self] result in
             switch result {
             case .success:
@@ -203,6 +227,7 @@ final class WallpaperManager: ObservableObject {
                 self?.allSpacesError = error.localizedDescription
                 Log.write("Show on all Spaces failed: \(error.localizedDescription)")
             }
+            WallpaperTransition.shared.end(transition)
             if let self { ImageFiles.cleanUp(limit: self.prefs.filesToKeep) }
         }
     }
