@@ -45,6 +45,10 @@ final class Preferences: ObservableObject {
     @Published var acInterval: RefreshInterval { didSet { d.set(acInterval.rawValue, forKey: "acInterval") } }
     @Published var batteryInterval: RefreshInterval { didSet { d.set(batteryInterval.rawValue, forKey: "batteryInterval") } }
     @Published var pauseInLowPowerMode: Bool { didSet { d.set(pauseInLowPowerMode, forKey: "pauseInLowPowerMode") } }
+    /// How many downloaded wallpaper files stay on disk, including the current one.
+    @Published var filesToKeep: Int { didSet { d.set(filesToKeep, forKey: "filesToKeep") } }
+    static let filesToKeepOptions = [1, 3, 5, 10, 20, 50]
+    @Published var paused: Bool { didSet { d.set(paused, forKey: "paused") } }
     @Published var showOnAllSpaces: Bool { didSet { d.set(showOnAllSpaces, forKey: "showOnAllSpaces") } }
 
     private init() {
@@ -54,6 +58,9 @@ final class Preferences: ObservableObject {
         acInterval = RefreshInterval(rawValue: d.object(forKey: "acInterval") as? Int ?? 60) ?? .h1
         batteryInterval = RefreshInterval(rawValue: d.object(forKey: "batteryInterval") as? Int ?? 360) ?? .h6
         pauseInLowPowerMode = d.object(forKey: "pauseInLowPowerMode") as? Bool ?? true
+        let keep = d.integer(forKey: "filesToKeep")
+        filesToKeep = Self.filesToKeepOptions.contains(keep) ? keep : 10
+        paused = d.bool(forKey: "paused")
         showOnAllSpaces = d.object(forKey: "showOnAllSpaces") as? Bool ?? true
     }
 

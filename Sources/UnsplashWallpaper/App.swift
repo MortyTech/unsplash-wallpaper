@@ -30,10 +30,19 @@ struct MenuContent: View {
         Button(manager.isLoading ? "Loading…" : "Next Wallpaper") { manager.refreshNow() }
             .keyboardShortcut("n")
             .disabled(manager.isLoading || prefs.accessKey.isEmpty)
+        Button("Previous Wallpaper") { manager.showPrevious() }
+            .keyboardShortcut("b")
+            .disabled(manager.isLoading || manager.previousPhoto == nil)
+        if manager.isPausedByUser {
+            Button("Resume") { manager.resume() }.keyboardShortcut("p")
+        } else {
+            Button("Pause") { manager.pause() }.keyboardShortcut("p")
+        }
         Text(power.onBattery
              ? "On battery · \(prefs.batteryInterval.label)"
              : "On power adapter · \(prefs.acInterval.label)")
         Toggle("Show on All Spaces", isOn: $prefs.showOnAllSpaces)
+        if let error = manager.allSpacesError { Text("Show on All Spaces: \(error)") }
         Divider()
         Button("Settings…") { SettingsWindow.show() }.keyboardShortcut(",")
         Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")

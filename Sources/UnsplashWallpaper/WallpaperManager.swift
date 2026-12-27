@@ -8,9 +8,12 @@ final class WallpaperManager: ObservableObject {
     let power = PowerMonitor()
 
     @Published private(set) var currentPhoto: UnsplashPhoto?
+    /// Only the details of the one photo before the current one; its file may already be deleted.
+    @Published private(set) var previousPhoto: UnsplashPhoto?
     @Published private(set) var isLoading = false
     @Published private(set) var lastError: String?
     @Published private(set) var lastChange: Date?
+    @Published private(set) var allSpacesError: String?
 
     private var retryAfter: Date?
     private var timer: Timer?
@@ -21,6 +24,9 @@ final class WallpaperManager: ObservableObject {
         lastChange = defaults.object(forKey: "lastChange") as? Date
         if let data = defaults.data(forKey: "currentPhoto") {
             currentPhoto = try? JSONDecoder().decode(UnsplashPhoto.self, from: data)
+        }
+        if let data = defaults.data(forKey: "previousPhoto") {
+            previousPhoto = try? JSONDecoder().decode(UnsplashPhoto.self, from: data)
         }
 
         // Check once a minute whether a change is due; this also copes with sleep and power changes.
@@ -34,29 +40,44 @@ final class WallpaperManager: ObservableObject {
             .store(in: &cancellables)
 
         prefs.$showOnAllSpaces.dropFirst().removeDuplicates()
-            .sink { on in
-                Log.write("Show on All Spaces turned \(on ? "on" : "off")")
-                if on { Self.enableShowOnAllSpaces() }
-            }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] on in self?.showOnAllSpacesChanged(to: on) }
+            .store(in: &cancellables)
+
+        prefs.$filesToKeep.dropFirst().removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { ImageFiles.cleanUp(limit: $0) }
             .store(in: &cancellables)
 
         // Relay nested objects' changes so the menu redraws.
         power.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &cancellables)
         prefs.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &cancellables)
 
-        DispatchQueue.main.async { [weak self] in self?.tick() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            // Turn the switch back on if it is off for a photo this app set earlier.
+            if self.prefs.showOnAllSpaces, let file = Self.currentImage(), file.path.contains("/UnsplashWallpaper/") {
+                self.enableShowOnAllSpaces(file)
+            } else {
+                ImageFiles.cleanUp(limit: self.prefs.filesToKeep)
+            }
+            self.tick()
+        }
     }
 
     var activeInterval: RefreshInterval { power.onBattery ? prefs.batteryInterval : prefs.acInterval }
 
+    /// Paused by the user, from the menu or by the schedule; Low Power Mode is not included.
+    var isPausedByUser: Bool { prefs.paused || activeInterval == .paused }
+
     var isPaused: Bool {
-        activeInterval == .paused || (prefs.pauseInLowPowerMode && power.lowPowerMode)
+        prefs.paused || activeInterval == .paused || (prefs.pauseInLowPowerMode && power.lowPowerMode)
     }
 
     var statusText: String {
         if prefs.accessKey.isEmpty { return "Set your Unsplash Access Key in Settings" }
         if let lastError { return "Error: \(lastError)" }
-        if isPaused { return power.lowPowerMode && prefs.pauseInLowPowerMode ? "Paused (Low Power Mode)" : "Paused" }
+        if isPaused { return !isPausedByUser ? "Paused (Low Power Mode)" : "Paused" }
         guard let lastChange else { return "No wallpaper yet" }
         let next = lastChange.addingTimeInterval(Double(activeInterval.rawValue * 60))
         let f = DateFormatter()
@@ -96,10 +117,36 @@ final class WallpaperManager: ObservableObject {
         }
     }
 
+    /// Goes back to the photo before this one. The two swap places, so a second call returns here.
+    func showPrevious() {
+        guard !isLoading, let photo = previousPhoto else { return }
+        isLoading = true
+        lastError = nil
+        let client = UnsplashClient(accessKey: prefs.accessKey)
+        let width = Self.targetWidth()
+
+        Task {
+            do {
+                let data: Data
+                if let saved = ImageFiles.data(photoID: photo.id) {
+                    data = saved
+                } else {
+                    data = try await client.downloadImage(photo, width: width)
+                    await client.trackDownload(photo)
+                }
+                try await MainActor.run { try self.apply(photo: photo, data: data) }
+            } catch {
+                await MainActor.run {
+                    self.lastError = error.localizedDescription
+                    self.isLoading = false
+                }
+            }
+        }
+    }
+
     // Runs on the main thread.
     private func apply(photo: UnsplashPhoto, data: Data) throws {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("UnsplashWallpaper", isDirectory: true)
+        let dir = ImageFiles.directory
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         // A new file name each time: macOS caches the rendered wallpaper by path, so a reused
@@ -112,19 +159,16 @@ final class WallpaperManager: ObservableObject {
         Self.pruneRecents(keeping: file)
         // setDesktopImageURL covers only the Space each screen shows and turns off
         // "Show on all Spaces"; turn it back on so every Space gets the photo.
-        if prefs.showOnAllSpaces { Self.enableShowOnAllSpaces() }
-
-        // Remove downloaded wallpapers older than one day, never the current one.
-        let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
-        let old = (try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for url in old where url.lastPathComponent != file.lastPathComponent {
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if let modified, modified < cutoff {
-                try? FileManager.default.removeItem(at: url)
-            }
+        if prefs.showOnAllSpaces {
+            enableShowOnAllSpaces(file)  // cleans up when done, once no Space uses an older file
+        } else {
+            ImageFiles.cleanUp(limit: prefs.filesToKeep, current: file)
         }
 
+        if let currentPhoto, currentPhoto.id != photo.id {
+            previousPhoto = currentPhoto
+            defaults.set(try? JSONEncoder().encode(currentPhoto), forKey: "previousPhoto")
+        }
         currentPhoto = photo
         lastChange = Date()
         retryAfter = nil
@@ -142,28 +186,48 @@ final class WallpaperManager: ObservableObject {
         }
     }
 
-    static let allSpacesShortcut = "Wallpaper On All Spaces"
+    /// The image the main screen shows now, whoever set it.
+    private static func currentImage() -> URL? {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first,
+              let url = NSWorkspace.shared.desktopImageURL(for: screen), url.isFileURL else { return nil }
+        return url
+    }
 
-    /// Runs the user's shortcut that sets "Show wallpaper on all Spaces" to on: the only
-    /// supported way to flip that switch.
-    static func enableShowOnAllSpaces() {
-        DispatchQueue.global(qos: .utility).async {
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
-            task.arguments = ["run", allSpacesShortcut]
-            let err = Pipe()
-            task.standardError = err
-            task.standardOutput = FileHandle.nullDevice
-            do {
-                try task.run()
-                task.waitUntilExit()
-                let message = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                Log.write("Shortcut \"\(allSpacesShortcut)\" exit \(task.terminationStatus) \(message)")
-            } catch {
-                Log.write("Shortcut \"\(allSpacesShortcut)\" failed to start: \(error.localizedDescription)")
+    private func enableShowOnAllSpaces(_ file: URL) {
+        AllSpacesStore.enable(imageName: file.lastPathComponent) { [weak self] result in
+            switch result {
+            case .success:
+                self?.allSpacesError = nil
+                Log.write("Show on all Spaces is on for \(file.lastPathComponent)")
+            case .failure(let error):
+                self?.allSpacesError = error.localizedDescription
+                Log.write("Show on all Spaces failed: \(error.localizedDescription)")
             }
+            if let self { ImageFiles.cleanUp(limit: self.prefs.filesToKeep) }
         }
+    }
+
+    private func showOnAllSpacesChanged(to on: Bool) {
+        Log.write("Show on All Spaces turned \(on ? "on" : "off")")
+        allSpacesError = nil
+        guard let file = Self.currentImage() else { return }
+        if on {
+            enableShowOnAllSpaces(file)
+        } else {
+            // Setting the image through NSWorkspace gives Spaces their own record, which turns the switch off.
+            do { try setWallpaper(file) } catch { Log.write("Set wallpaper failed: \(error.localizedDescription)") }
+        }
+    }
+
+    func pause() { prefs.paused = true }
+
+    /// Also restarts a schedule that is itself set to "Paused" for the current power source.
+    func resume() {
+        prefs.paused = false
+        if activeInterval == .paused {
+            if power.onBattery { prefs.batteryInterval = .h6 } else { prefs.acInterval = .h1 }
+        }
+        tick()
     }
 
     // Each new file adds an entry (and a cached copy) to the recents list in Wallpaper settings.

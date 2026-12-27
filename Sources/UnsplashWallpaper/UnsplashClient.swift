@@ -15,11 +15,13 @@ enum UnsplashError: LocalizedError {
     case missingKey
     case badURL
     case http(Int)
+    case photoUnavailable
 
     var errorDescription: String? {
         switch self {
         case .missingKey: return "Unsplash Access Key is not set"
         case .badURL: return "Invalid image URL"
+        case .photoUnavailable: return "This photo is no longer on Unsplash"
         case .http(401): return "Invalid Unsplash Access Key"
         case .http(403): return "Unsplash rate limit reached, try later"
         case .http(404): return "No photo found for this category"
@@ -68,6 +70,7 @@ struct UnsplashClient {
         guard let url = c.url else { throw UnsplashError.badURL }
         let (data, response) = try await Self.session.data(from: url)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 404 || code == 410 { throw UnsplashError.photoUnavailable }
         guard (200..<300).contains(code) else { throw UnsplashError.http(code) }
         return data
     }

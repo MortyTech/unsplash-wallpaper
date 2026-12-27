@@ -19,11 +19,27 @@ enum SettingsWindow {
     }
 }
 
+/// "Launch at login" state. An observable object rather than `@State`, which in the macOS 27 SDK is
+/// a macro that the Command Line Tools cannot expand.
+final class LoginItem: ObservableObject {
+    @Published private(set) var enabled = SMAppService.mainApp.status == .enabled
+    @Published private(set) var error: String?
+
+    func set(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            error = nil
+        } catch {
+            self.error = "Could not change login item: \(error.localizedDescription)"
+        }
+        enabled = SMAppService.mainApp.status == .enabled
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var prefs: Preferences
     @ObservedObject var manager: WallpaperManager
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
-    @State private var loginError: String?
+    @StateObject private var login = LoginItem()
 
     private let columns = [GridItem(.flexible(), alignment: .leading),
                            GridItem(.flexible(), alignment: .leading),
@@ -60,12 +76,15 @@ struct SettingsView: View {
             }
 
             Section("General") {
-                Toggle("Launch at login", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { enabled in setLaunchAtLogin(enabled) }
-                if let loginError { Text(loginError).font(.caption).foregroundStyle(.red) }
+                Picker("Wallpaper files to keep", selection: $prefs.filesToKeep) {
+                    ForEach(Preferences.filesToKeepOptions, id: \.self) {
+                        Text($0 == 1 ? "Only the current one" : "Last \($0)").tag($0)
+                    }
+                }
+                Toggle("Launch at login", isOn: Binding(get: { login.enabled }, set: { login.set($0) }))
+                if let loginError = login.error { Text(loginError).font(.caption).foregroundStyle(.red) }
                 Toggle("Show on All Spaces", isOn: $prefs.showOnAllSpaces)
-                Text("Runs the shortcut \"\(WallpaperManager.allSpacesShortcut)\" after each change. Create it in Shortcuts with the action \"Set Show wallpaper on all Spaces\" turned on.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let error = manager.allSpacesError { Text(error).font(.caption).foregroundStyle(.red) }
                 HStack {
                     Text(manager.statusText).font(.caption).foregroundStyle(.secondary)
                     Spacer()
@@ -88,14 +107,5 @@ struct SettingsView: View {
                 else { prefs.selectedCategories.remove(category.id) }
             }
         )
-    }
-
-    private func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            loginError = nil
-        } catch {
-            loginError = "Could not change login item: \(error.localizedDescription)"
-        }
     }
 }
