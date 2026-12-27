@@ -1,14 +1,12 @@
+# Checks that the app builds. Releases are published from a Mac with scripts/release.sh.
 name: Build
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -16,16 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set version
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-          else
-            echo "VERSION=1.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
-          fi
-
       - name: Build app and DMG
         env:
+          VERSION: 1.0.${{ github.run_number }}
           ARCHS: "arm64 x86_64"
         run: |
           bash scripts/build.sh
@@ -37,25 +28,3 @@ jobs:
           path: |
             build/*.dmg
             build/icon_1024.png
-
-      # Every push to main (and every v* tag) publishes a release with the DMG.
-      - name: Publish release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ env.VERSION }}
-          name: v${{ env.VERSION }}
-          target_commitish: ${{ github.sha }}
-          generate_release_notes: true
-          make_latest: true
-          files: build/*.dmg
-
-      # Keep only the newest release (and its tag).
-      - name: Delete older releases
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release list -R "$GITHUB_REPOSITORY" -L 1000 --json tagName -q '.[].tagName' \
-            | grep -vx "v${VERSION}" \
-            | while read -r tag; do gh release delete "$tag" -R "$GITHUB_REPOSITORY" -y --cleanup-tag; done

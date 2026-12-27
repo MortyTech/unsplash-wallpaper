@@ -7,7 +7,7 @@ A small macOS menu bar app that changes your desktop wallpaper with photos from 
 - Pause and resume from the menu, optional pause in Low Power Mode
 - Keeps only the last 10 wallpaper files (configurable in Settings)
 - Go back to the previous wallpaper; only its link is saved, and the image is downloaded again if needed
-- Show on All Spaces: restarts the macOS wallpaper service after each change, because macOS has no public API for that switch
+- Show on All Spaces: restarts the macOS wallpaper service after each change, because macOS has no public API for that switch; the new photo fades in on top to hide the restart
 - Launch at login, "Next Wallpaper" shortcut, photographer credit
 - macOS 13 Ventura or later, Apple silicon and Intel
 
@@ -20,7 +20,7 @@ The free (demo) key allows 50 requests per hour, which is plenty for hourly chan
 
 ## Download
 
-Get the DMG from the **Releases** page (or from the latest **Actions** run → Artifacts).
+Get the DMG from the **Releases** page.
 
 The app is not notarized, so macOS blocks it the first time. After dragging it to Applications:
 
@@ -44,8 +44,10 @@ Universal binary (needs full Xcode): `ARCHS="arm64 x86_64" ./scripts/build.sh`
 
 ## Release
 
-Every push to `main` publishes a release (v1.0.<build number>) with the DMG. For a custom version, push a tag:
+Releases are built and published from a Mac, not by GitHub Actions. Commit and push to `main`, then:
 
 ```bash
-git tag v1.0.0 && git push origin v1.0.0
+./scripts/release.sh 1.0.14
 ```
+
+It uses the GitHub token git has saved for this repo (fine-grained, **Contents: read and write**).
