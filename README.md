@@ -52,3 +52,7 @@ Releases are built and published from a Mac, not by GitHub Actions. Commit and p
 ```
 
 It uses the GitHub token git has saved for this repo (fine-grained, **Contents: read and write**).
+
+## License
+
+[MIT](LICENSE)
