@@ -6,6 +6,7 @@ A small macOS menu bar app that changes your desktop wallpaper with photos from 
 - Separate refresh intervals on power adapter and on battery
 - Pause and resume from the menu, optional pause in Low Power Mode
 - Keeps only the last 10 wallpaper files (configurable in Settings)
+- Favorites: keep the photos you like and return to them from the menu
 - Go back to the previous wallpaper; only its link is saved, and the image is downloaded again if needed
 - Show on All Spaces: restarts the macOS wallpaper service after each change, because macOS has no public API for that switch; the new photo fades in on top to hide the restart
 - Launch at login, "Next Wallpaper" shortcut, photographer credit

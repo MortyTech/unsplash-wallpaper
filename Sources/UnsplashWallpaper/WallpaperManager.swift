@@ -6,6 +6,7 @@ final class WallpaperManager: ObservableObject {
 
     let prefs = Preferences.shared
     let power = PowerMonitor()
+    let favorites = Favorites()
 
     @Published private(set) var currentPhoto: UnsplashPhoto?
     /// Only the details of the one photo before the current one; its file may already be deleted.
@@ -51,17 +52,20 @@ final class WallpaperManager: ObservableObject {
 
         // Relay nested objects' changes so the menu redraws.
         power.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &cancellables)
+        favorites.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &cancellables)
         prefs.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &cancellables)
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.tick()
+            // A change that has just started turns the switch on itself.
+            guard !self.isLoading else { return }
             // Turn the switch back on if it is off for a photo this app set earlier.
             if self.prefs.showOnAllSpaces, let file = Self.currentImage(), file.path.contains("/UnsplashWallpaper/") {
                 self.enableShowOnAllSpaces(file)
             } else {
                 ImageFiles.cleanUp(limit: self.prefs.filesToKeep)
             }
-            self.tick()
         }
     }
 
@@ -98,14 +102,16 @@ final class WallpaperManager: ObservableObject {
         isLoading = true
         lastError = nil
         let client = UnsplashClient(accessKey: prefs.accessKey)
-        let query = prefs.queries.randomElement()
-        let width = Self.targetWidth()
+        let query = QueryRotation.nextSaved(from: prefs.queries)
+        let screens = PhotoSize.screens()
 
         Task {
             do {
-                let photo = try await client.randomPhoto(query: query)
-                let data = try await client.downloadImage(photo, width: width)
+                let photo = try await client.randomPhoto(query: query, covering: screens)
+                let data = try await client.downloadImage(
+                    photo, width: PhotoSize.width(for: photo, screens: screens))
                 await client.trackDownload(photo)
+                Log.write("Downloaded \(photo.id) for \"\(query ?? "any")\"")
                 try await MainActor.run { try self.apply(photo: photo, data: data) }
             } catch {
                 await MainActor.run {
@@ -119,16 +125,22 @@ final class WallpaperManager: ObservableObject {
 
     /// Goes back to the photo before this one. The two swap places, so a second call returns here.
     func showPrevious() {
-        guard !isLoading, let photo = previousPhoto else { return }
+        if let previousPhoto { show(previousPhoto) }
+    }
+
+    /// Shows a photo seen before, from its saved image if there is one.
+    func show(_ photo: UnsplashPhoto) {
+        guard !isLoading else { return }
         isLoading = true
         lastError = nil
         let client = UnsplashClient(accessKey: prefs.accessKey)
-        let width = Self.targetWidth()
+        let width = PhotoSize.width(for: photo, screens: PhotoSize.screens())
+        let saved = favorites.image(of: photo) ?? ImageFiles.data(photoID: photo.id)
 
         Task {
             do {
                 let data: Data
-                if let saved = ImageFiles.data(photoID: photo.id) {
+                if let saved {
                     data = saved
                 } else {
                     data = try await client.downloadImage(photo, width: width)
@@ -141,6 +153,15 @@ final class WallpaperManager: ObservableObject {
                     self.isLoading = false
                 }
             }
+        }
+    }
+
+    func toggleFavorite() {
+        guard let photo = currentPhoto else { return }
+        if favorites.contains(photo) {
+            favorites.remove(photo)
+        } else {
+            favorites.add(photo, image: ImageFiles.data(photoID: photo.id))
         }
     }
 
@@ -166,7 +187,8 @@ final class WallpaperManager: ObservableObject {
     private func finish(photo: UnsplashPhoto, file: URL, transition: Int?) {
         isLoading = false
         do {
-            try setWallpaper(file)
+            // Not needed for all Spaces, unless the wallpaper is not a plain image yet.
+            if transition == nil || !AllSpacesStore.canShowNewPhoto { try setWallpaper(file) }
         } catch {
             lastError = error.localizedDescription
             retryAfter = Date().addingTimeInterval(5 * 60)
@@ -174,13 +196,12 @@ final class WallpaperManager: ObservableObject {
             return
         }
         Log.write("Set wallpaper \(file.lastPathComponent) on \(NSScreen.screens.count) screen(s)")
-        Self.pruneRecents(keeping: file)
         if let transition {
-            // setDesktopImageURL covers only the Space each screen shows and turns off
-            // "Show on all Spaces"; turn it back on so every Space gets the photo.
-            saveForAllSpaces(file, transition: transition)  // cleans up when done, once no Space uses an older file
+            saveForAllSpaces(file, isNew: true, transition: transition)  // cleans up when done, once no Space uses an older file
         } else {
             ImageFiles.cleanUp(limit: prefs.filesToKeep, current: file)
+            // Give macOS time to add the new photo to the list first.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { RecentPhotos.prune(keeping: file.lastPathComponent) }
         }
 
         if let currentPhoto, currentPhoto.id != photo.id {
@@ -213,12 +234,12 @@ final class WallpaperManager: ObservableObject {
     /// Turns the switch on for the image already on screen.
     private func enableShowOnAllSpaces(_ file: URL) {
         WallpaperTransition.shared.begin(file) { [weak self] token in
-            self?.saveForAllSpaces(file, transition: token)
+            self?.saveForAllSpaces(file, isNew: false, transition: token)
         }
     }
 
-    private func saveForAllSpaces(_ file: URL, transition: Int) {
-        AllSpacesStore.enable(imageName: file.lastPathComponent) { [weak self] result in
+    private func saveForAllSpaces(_ file: URL, isNew: Bool, transition: Int) {
+        AllSpacesStore.show(file, isNew: isNew) { [weak self] result in
             switch result {
             case .success:
                 self?.allSpacesError = nil
@@ -253,33 +274,5 @@ final class WallpaperManager: ObservableObject {
             if power.onBattery { prefs.batteryInterval = .h6 } else { prefs.acInterval = .h1 }
         }
         tick()
-    }
-
-    // Each new file adds an entry (and a cached copy) to the recents list in Wallpaper settings.
-    // Drop this app's older entries so the list does not grow.
-    private static func pruneRecents(keeping file: URL) {
-        let domain = (NSHomeDirectory() + "/Library/Containers/com.apple.wallpaper.extension.image"
-            + "/Data/Library/Preferences/com.apple.wallpaper.extension.image") as CFString
-        let key = "ChoiceRequests.ImageFiles" as CFString
-        guard let items = CFPreferencesCopyAppValue(key, domain) as? [Data] else { return }
-        var kept: [Data] = []
-        for item in items {
-            guard let entry = try? PropertyListSerialization.propertyList(from: item, format: nil) as? [String: Any],
-                  let original = (entry["originalURL"] as? [String: Any])?["relative"] as? String,
-                  original.contains("/UnsplashWallpaper/"),
-                  !original.hasSuffix(file.lastPathComponent)
-            else { kept.append(item); continue }
-            if let copy = (entry["copyURL"] as? [String: Any])?["relative"] as? String, let url = URL(string: copy) {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
-        guard kept.count != items.count else { return }
-        CFPreferencesSetAppValue(key, kept as CFArray, domain)
-        CFPreferencesAppSynchronize(domain)
-    }
-
-    private static func targetWidth() -> Int {
-        let widest = NSScreen.screens.map { $0.frame.width * $0.backingScaleFactor }.max() ?? 2560
-        return min(Int(widest), 6000)
     }
 }

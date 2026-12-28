@@ -2,6 +2,9 @@ import Foundation
 
 struct UnsplashPhoto: Codable {
     let id: String
+    /// Size of the original; nil in photos saved by older versions.
+    var width: Int?
+    var height: Int?
     let urls: URLs
     let links: Links
     let user: User
@@ -51,6 +54,16 @@ struct UnsplashClient {
         c.queryItems = items
         let data = try await apiGet(c.url!)
         return try JSONDecoder().decode(UnsplashPhoto.self, from: data)
+    }
+
+    /// A random photo large enough for the screens, or the largest of a few tries.
+    func randomPhoto(query: String?, covering screens: [CGSize], tries: Int = 3) async throws -> UnsplashPhoto {
+        var best = try await randomPhoto(query: query)
+        for _ in 1..<max(1, tries) where PhotoSize.coverage(of: best, screens: screens) < 1 {
+            guard let other = try? await randomPhoto(query: query) else { break }
+            if PhotoSize.coverage(of: other, screens: screens) > PhotoSize.coverage(of: best, screens: screens) { best = other }
+        }
+        return best
     }
 
     /// Required by the Unsplash API guidelines whenever a photo is used.

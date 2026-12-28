@@ -26,29 +26,48 @@ enum AllSpacesStore {
         .appendingPathComponent("com.apple.wallpaper/Store/Index.plist")
     private static let queue = DispatchQueue(label: "all-spaces-store", qos: .utility)
 
-    /// Calls `completion` on the main thread.
-    static func enable(imageName: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    /// Whether `show(_:isNew:)` can put a new photo in place without `setDesktopImageURL`.
+    static var canShowNewPhoto: Bool { (try? read()).map { imageRecord(in: $0) != nil } ?? false }
+
+    /// Makes `file` the wallpaper of all Spaces and displays. With `isNew`, macOS need not know the
+    /// file yet. That also keeps it out of "Your Photos" in Wallpaper settings, where it would show
+    /// as missing once deleted. Calls `completion` on the main thread.
+    static func show(_ file: URL, isNew: Bool, completion: @escaping (Result<Void, Error>) -> Void) {
         queue.async {
-            let result = Result { try enableNow(imageName: imageName) }
+            var result = Result { try showNow(file, isNew: isNew) }
+            // macOS may still have been saving its own records during the restart, so try again.
+            for _ in 0..<2 {
+                guard case .failure(StoreError.notApplied) = result else { break }
+                result = Result { try showNow(file, isNew: isNew) }
+            }
             DispatchQueue.main.async { completion(result) }
         }
     }
 
-    private static func enableNow(imageName: String) throws {
-        // The agent saves asynchronously, so wait for the new image to show up.
-        guard poll(seconds: 8, until: { (try? read()).map { desktopRecord(in: $0, imageName: imageName) != nil } ?? false })
-        else { throw StoreError.imageNotFound }
-
-        let index = try read()
-        if isEnabled(index, imageName: imageName) { return }
-        let updated = try unified(index, imageName: imageName)
+    private static func showNow(_ file: URL, isNew: Bool) throws {
+        let name = file.lastPathComponent
+        var index = try read()
+        if isEnabled(index, imageName: name) { return }
+        if desktopRecord(in: index, imageName: name) == nil {
+            if isNew, let template = imageRecord(in: index) {
+                index = try adding(file, basedOn: template, to: index)
+            } else {
+                // Set through NSWorkspace a moment ago; the agent saves asynchronously.
+                guard poll(seconds: 8, until: { (try? read()).map { desktopRecord(in: $0, imageName: name) != nil } ?? false })
+                else { throw StoreError.imageNotFound }
+                index = try read()
+            }
+        }
+        let updated = try unified(index, imageName: name)
         try PropertyListSerialization.data(fromPropertyList: updated, format: .binary, options: 0)
             .write(to: indexURL, options: .atomic)
+        // Now, because the restart also makes macOS reload that list.
+        RecentPhotos.prune(keeping: name)
         try restartAgent()
 
         // Give the new agent time to load, and possibly rewrite, the file before checking it.
         Thread.sleep(forTimeInterval: 3)
-        guard isEnabled(try read(), imageName: imageName) else { throw StoreError.notApplied }
+        guard isEnabled(try read(), imageName: name) else { throw StoreError.notApplied }
     }
 
     // MARK: Index contents
@@ -82,6 +101,35 @@ enum AllSpacesStore {
         return nil
     }
 
+    /// Any desktop record that shows a plain image file.
+    static func imageRecord(in node: Index) -> Index? {
+        if let desktop = node["Desktop"] as? Index, configuration(of: desktop)?["type"] as? String == "imageFile" {
+            return desktop
+        }
+        for case let child as Index in node.values {
+            if let found = imageRecord(in: child) { return found }
+        }
+        return nil
+    }
+
+    /// The index with a copy of `template` that shows `file` in the shared slot.
+    static func adding(_ file: URL, basedOn template: Index, to index: Index) throws -> Index {
+        guard var shared = index["AllSpacesAndDisplays"] as? Index,
+              var content = template["Content"] as? Index, var choices = content["Choices"] as? [Index],
+              var config = configuration(of: template) else { throw StoreError.unreadable }
+        config["url"] = ["relative": file.absoluteString]
+        choices[0]["Configuration"] = try PropertyListSerialization.data(fromPropertyList: config, format: .binary, options: 0)
+        content["Choices"] = choices
+        var desktop = template
+        desktop["Content"] = content
+        desktop["LastSet"] = Date()
+        desktop["LastUse"] = Date()
+        shared["Desktop"] = desktop
+        var result = index
+        result["AllSpacesAndDisplays"] = shared
+        return result
+    }
+
     /// File names of every wallpaper image saved for any Space or display; nil if unreadable.
     static func imageNamesInUse() -> Set<String>? {
         guard let index = try? read() else { return nil }
@@ -98,11 +146,14 @@ enum AllSpacesStore {
     private static func shows(_ desktop: Index, _ name: String) -> Bool { imageName(of: desktop) == name }
 
     private static func imageName(of desktop: Index) -> String? {
-        guard let choices = (desktop["Content"] as? Index)?["Choices"] as? [Index],
-              let data = choices.first?["Configuration"] as? Data,
-              let config = try? PropertyListSerialization.propertyList(from: data, format: nil) as? Index,
-              let url = (config["url"] as? Index)?["relative"] as? String else { return nil }
+        guard let url = (configuration(of: desktop)?["url"] as? Index)?["relative"] as? String else { return nil }
         return URL(string: url)?.lastPathComponent
+    }
+
+    private static func configuration(of desktop: Index) -> Index? {
+        guard let choices = (desktop["Content"] as? Index)?["Choices"] as? [Index],
+              let data = choices.first?["Configuration"] as? Data else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, format: nil) as? Index
     }
 
     // MARK: System

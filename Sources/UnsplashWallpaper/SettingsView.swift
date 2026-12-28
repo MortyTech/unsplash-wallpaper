@@ -36,6 +36,60 @@ final class LoginItem: ObservableObject {
     }
 }
 
+/// The key being typed. Nothing reaches the preferences until the user saves.
+final class AccessKeyEditor: ObservableObject {
+    @Published var draft = ""
+    @Published private(set) var isEditing = false
+
+    var cleaned: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func begin(with key: String) {
+        draft = key
+        isEditing = true
+    }
+
+    func save(to prefs: Preferences) {
+        guard !cleaned.isEmpty else { return }
+        prefs.accessKey = cleaned
+        cancel()
+    }
+
+    func cancel() {
+        draft = ""
+        isEditing = false
+    }
+}
+
+/// Shows the saved key locked and mostly hidden; the pencil unlocks it, so it cannot change by accident.
+struct AccessKeyRow: View {
+    @ObservedObject var prefs: Preferences
+    @StateObject private var editor = AccessKeyEditor()
+
+    var body: some View {
+        if editor.isEditing || prefs.accessKey.isEmpty {
+            HStack {
+                TextField("Access Key", text: $editor.draft)
+                    .onSubmit { editor.save(to: prefs) }
+                if editor.isEditing {
+                    Button("Cancel") { editor.cancel() }.keyboardShortcut(.cancelAction)
+                }
+                Button("Save") { editor.save(to: prefs) }.disabled(editor.cleaned.isEmpty)
+            }
+            .onDisappear { editor.cancel() }
+        } else {
+            LabeledContent("Access Key") {
+                HStack {
+                    Text("••••••••" + prefs.accessKey.suffix(4)).foregroundStyle(.secondary)
+                    Button { editor.begin(with: prefs.accessKey) } label: { Image(systemName: "pencil") }
+                        .buttonStyle(.borderless)
+                        .help("Edit Access Key")
+                        .accessibilityLabel("Edit Access Key")
+                }
+            }
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var prefs: Preferences
     @ObservedObject var manager: WallpaperManager
@@ -48,7 +102,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Unsplash") {
-                TextField("Access Key", text: $prefs.accessKey)
+                AccessKeyRow(prefs: prefs)
                 Link("Get a free Access Key at unsplash.com/developers",
                      destination: URL(string: "https://unsplash.com/oauth/applications")!)
                     .font(.caption)

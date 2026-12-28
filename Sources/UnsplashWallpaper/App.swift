@@ -33,6 +33,24 @@ struct MenuContent: View {
         Button("Previous Wallpaper") { manager.showPrevious() }
             .keyboardShortcut("b")
             .disabled(manager.isLoading || manager.previousPhoto == nil)
+        if let photo = manager.currentPhoto {
+            Button(manager.favorites.contains(photo) ? "Remove from Favorites" : "Add to Favorites") {
+                manager.toggleFavorite()
+            }
+            .keyboardShortcut("d")
+            .disabled(manager.isLoading)
+        }
+        if !manager.favorites.photos.isEmpty {
+            Menu("Favorites") {
+                ForEach(manager.favorites.photos, id: \.id) { photo in
+                    Button { manager.show(photo) } label: {
+                        if let image = manager.favorites.thumbnail(of: photo) { Image(nsImage: image) }
+                        Text("Photo by \(photo.user.name)")
+                    }
+                }
+            }
+            .disabled(manager.isLoading)
+        }
         if manager.isPausedByUser {
             Button("Resume") { manager.resume() }.keyboardShortcut("p")
         } else {
