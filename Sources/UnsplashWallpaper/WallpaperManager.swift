@@ -61,7 +61,8 @@ final class WallpaperManager: ObservableObject {
             // A change that has just started turns the switch on itself.
             guard !self.isLoading else { return }
             // Turn the switch back on if it is off for a photo this app set earlier.
-            if self.prefs.showOnAllSpaces, let file = Self.currentImage(), file.path.contains("/UnsplashWallpaper/") {
+            if self.prefs.showOnAllSpaces, !ImageFiles.shared.contains(where: AllSpacesStore.isShowing),
+               let file = Self.currentImage(), file.path.contains("/UnsplashWallpaper/") {
                 self.enableShowOnAllSpaces(file)
             } else {
                 ImageFiles.cleanUp(limit: self.prefs.filesToKeep)
@@ -167,14 +168,7 @@ final class WallpaperManager: ObservableObject {
 
     // Runs on the main thread.
     private func apply(photo: UnsplashPhoto, data: Data) throws {
-        let dir = ImageFiles.directory
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        // A new file name each time: macOS caches the rendered wallpaper by path, so a reused
-        // path keeps showing the old image.
-        let file = dir.appendingPathComponent("wallpaper-\(photo.id)-\(Int(Date().timeIntervalSince1970)).jpg")
-        try data.write(to: file, options: .atomic)
-
+        let file = try ImageFiles.save(data, photoID: photo.id)
         if prefs.showOnAllSpaces {
             WallpaperTransition.shared.begin(file) { [weak self] token in
                 self?.finish(photo: photo, file: file, transition: token)
@@ -186,9 +180,10 @@ final class WallpaperManager: ObservableObject {
 
     private func finish(photo: UnsplashPhoto, file: URL, transition: Int?) {
         isLoading = false
+        var shown = file
         do {
-            // Not needed for all Spaces, unless the wallpaper is not a plain image yet.
-            if transition == nil || !AllSpacesStore.canShowNewPhoto { try setWallpaper(file) }
+            if transition != nil { shown = try ImageFiles.copyToShared(file) }
+            try setWallpaper(shown)
         } catch {
             lastError = error.localizedDescription
             retryAfter = Date().addingTimeInterval(5 * 60)
@@ -197,11 +192,9 @@ final class WallpaperManager: ObservableObject {
         }
         Log.write("Set wallpaper \(file.lastPathComponent) on \(NSScreen.screens.count) screen(s)")
         if let transition {
-            saveForAllSpaces(file, isNew: true, transition: transition)  // cleans up when done, once no Space uses an older file
+            saveForAllSpaces(shown, transition: transition)  // cleans up when done, once no Space uses an older file
         } else {
             ImageFiles.cleanUp(limit: prefs.filesToKeep, current: file)
-            // Give macOS time to add the new photo to the list first.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { RecentPhotos.prune(keeping: file.lastPathComponent) }
         }
 
         if let currentPhoto, currentPhoto.id != photo.id {
@@ -234,12 +227,23 @@ final class WallpaperManager: ObservableObject {
     /// Turns the switch on for the image already on screen.
     private func enableShowOnAllSpaces(_ file: URL) {
         WallpaperTransition.shared.begin(file) { [weak self] token in
-            self?.saveForAllSpaces(file, isNew: false, transition: token)
+            guard let self else { return }
+            var target = file
+            // One of this app's photos under its own name: switch to a shared file.
+            if file.path.hasPrefix(ImageFiles.directory.path), !ImageFiles.shared.contains(where: { $0.lastPathComponent == file.lastPathComponent }) {
+                do {
+                    target = try ImageFiles.copyToShared(file)
+                    try self.setWallpaper(target)
+                } catch {
+                    Log.write("Could not switch to a shared wallpaper file: \(error.localizedDescription)")
+                }
+            }
+            self.saveForAllSpaces(target, transition: token)
         }
     }
 
-    private func saveForAllSpaces(_ file: URL, isNew: Bool, transition: Int) {
-        AllSpacesStore.show(file, isNew: isNew) { [weak self] result in
+    private func saveForAllSpaces(_ file: URL, transition: Int) {
+        AllSpacesStore.show(file) { [weak self] result in
             switch result {
             case .success:
                 self?.allSpacesError = nil

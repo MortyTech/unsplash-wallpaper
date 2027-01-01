@@ -26,43 +26,34 @@ enum AllSpacesStore {
         .appendingPathComponent("com.apple.wallpaper/Store/Index.plist")
     private static let queue = DispatchQueue(label: "all-spaces-store", qos: .utility)
 
-    /// Whether `show(_:isNew:)` can put a new photo in place without `setDesktopImageURL`.
-    static var canShowNewPhoto: Bool { (try? read()).map { imageRecord(in: $0) != nil } ?? false }
+    /// Whether "Show on all Spaces" is on and shows `file`.
+    static func isShowing(_ file: URL) -> Bool {
+        (try? read()).map { isEnabled($0, imageName: file.lastPathComponent) } ?? false
+    }
 
-    /// Makes `file` the wallpaper of all Spaces and displays. With `isNew`, macOS need not know the
-    /// file yet. That also keeps it out of "Your Photos" in Wallpaper settings, where it would show
-    /// as missing once deleted. Calls `completion` on the main thread.
-    static func show(_ file: URL, isNew: Bool, completion: @escaping (Result<Void, Error>) -> Void) {
+    /// Makes `file`, already set through NSWorkspace, the wallpaper of all Spaces and displays.
+    /// Calls `completion` on the main thread.
+    static func show(_ file: URL, completion: @escaping (Result<Void, Error>) -> Void) {
         queue.async {
-            var result = Result { try showNow(file, isNew: isNew) }
+            var result = Result { try showNow(file) }
             // macOS may still have been saving its own records during the restart, so try again.
             for _ in 0..<2 {
                 guard case .failure(StoreError.notApplied) = result else { break }
-                result = Result { try showNow(file, isNew: isNew) }
+                result = Result { try showNow(file) }
             }
             DispatchQueue.main.async { completion(result) }
         }
     }
 
-    private static func showNow(_ file: URL, isNew: Bool) throws {
+    private static func showNow(_ file: URL) throws {
         let name = file.lastPathComponent
-        var index = try read()
+        // The agent saves asynchronously, so wait for the image to show up.
+        guard poll(seconds: 8, until: { (try? read()).map { desktopRecord(in: $0, imageName: name) != nil } ?? false })
+        else { throw StoreError.imageNotFound }
+        let index = try read()
         if isEnabled(index, imageName: name) { return }
-        if desktopRecord(in: index, imageName: name) == nil {
-            if isNew, let template = imageRecord(in: index) {
-                index = try adding(file, basedOn: template, to: index)
-            } else {
-                // Set through NSWorkspace a moment ago; the agent saves asynchronously.
-                guard poll(seconds: 8, until: { (try? read()).map { desktopRecord(in: $0, imageName: name) != nil } ?? false })
-                else { throw StoreError.imageNotFound }
-                index = try read()
-            }
-        }
-        let updated = try unified(index, imageName: name)
-        try PropertyListSerialization.data(fromPropertyList: updated, format: .binary, options: 0)
+        try PropertyListSerialization.data(fromPropertyList: try unified(index, imageName: name), format: .binary, options: 0)
             .write(to: indexURL, options: .atomic)
-        // Now, because the restart also makes macOS reload that list.
-        RecentPhotos.prune(keeping: name)
         try restartAgent()
 
         // Give the new agent time to load, and possibly rewrite, the file before checking it.
@@ -95,39 +86,11 @@ enum AllSpacesStore {
     /// Searches every level of the index for a desktop record that shows `imageName`.
     static func desktopRecord(in node: Index, imageName: String) -> Index? {
         if let desktop = node["Desktop"] as? Index, shows(desktop, imageName) { return desktop }
-        for case let child as Index in node.values {
-            if let found = desktopRecord(in: child, imageName: imageName) { return found }
+        // "SystemDefault" can still name this file from an earlier change.
+        for (key, value) in node where key != "SystemDefault" {
+            if let child = value as? Index, let found = desktopRecord(in: child, imageName: imageName) { return found }
         }
         return nil
-    }
-
-    /// Any desktop record that shows a plain image file.
-    static func imageRecord(in node: Index) -> Index? {
-        if let desktop = node["Desktop"] as? Index, configuration(of: desktop)?["type"] as? String == "imageFile" {
-            return desktop
-        }
-        for case let child as Index in node.values {
-            if let found = imageRecord(in: child) { return found }
-        }
-        return nil
-    }
-
-    /// The index with a copy of `template` that shows `file` in the shared slot.
-    static func adding(_ file: URL, basedOn template: Index, to index: Index) throws -> Index {
-        guard var shared = index["AllSpacesAndDisplays"] as? Index,
-              var content = template["Content"] as? Index, var choices = content["Choices"] as? [Index],
-              var config = configuration(of: template) else { throw StoreError.unreadable }
-        config["url"] = ["relative": file.absoluteString]
-        choices[0]["Configuration"] = try PropertyListSerialization.data(fromPropertyList: config, format: .binary, options: 0)
-        content["Choices"] = choices
-        var desktop = template
-        desktop["Content"] = content
-        desktop["LastSet"] = Date()
-        desktop["LastUse"] = Date()
-        shared["Desktop"] = desktop
-        var result = index
-        result["AllSpacesAndDisplays"] = shared
-        return result
     }
 
     /// File names of every wallpaper image saved for any Space or display; nil if unreadable.
